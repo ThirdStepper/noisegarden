@@ -1,16 +1,21 @@
 use eframe::egui::ColorImage;
 use image::DynamicImage;
 
-/// Trait for GPU-accelerated image filters
-pub trait GpuFilter {
-    /// Returns the display name of the filter
+/// common trait for all image filters (GPU and CPU)
+pub trait Filter {
+    /// returns the display name of the filter
     fn name(&self) -> &'static str;
 
-    /// Draws parameter controls in the UI; returns true if parameters changed
+    /// draws parameter controls in the UI; returns true if parameters changed
     fn ui(&mut self, ui: &mut eframe::egui::Ui) -> bool;
 
-    /// Applies the filter to an image using GPU acceleration
+    /// applies the filter to an image
     fn apply(&self, src: &DynamicImage) -> ColorImage;
 }
 
+/// trait for GPU-accelerated image filters (extends filter)
+pub trait GpuFilter: Filter {}
+
 pub mod posterize_gpu;
+pub mod ordered_dither_gpu;
+pub mod error_diffusion_cpu;

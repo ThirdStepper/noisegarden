@@ -13,7 +13,6 @@ struct PipelineCacheEntry {
     pipeline: wgpu::ComputePipeline,
 }
 
-// Texture pool key: (width, height, usage_flags_bits)
 type TexturePoolKey = (u32, u32, u32);
 
 struct TexturePool {
@@ -39,14 +38,14 @@ impl TexturePool {
         let key = (width, height, usage.bits());
         let mut pool = self.available.lock().unwrap();
 
-        // Try to reuse existing texture
+        // try to reuse existing texture
         if let Some(textures) = pool.get_mut(&key) {
             if let Some(texture) = textures.pop() {
                 return texture;
             }
         }
 
-        // No available texture, create new one
+        // no available texture, create new one
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -131,32 +130,31 @@ pub fn gpu() -> &'static GpuState {
     &GPU
 }
 
-/// Trait for GPU filter implementations - defines only the filter-specific parts
+/// trait for GPU filter implementations - defines only the filter-specific parts
 pub trait GpuFilterImpl {
     type Params: bytemuck::Pod + bytemuck::Zeroable;
 
-    /// Return the WGSL shader source code
+    /// return the WGSL shader source code
     fn shader_source(&self) -> &'static str;
 
-    /// Return the shader entry point name (default: "main")
+    /// return the shader entry point name (default: "main")
     fn entry_point(&self) -> &'static str {
         "main"
     }
 
-    /// Return the filter parameters
+    /// return the filter parameters
     fn params(&self) -> Self::Params;
 
-    /// Create the bind group layout for this filter
-    /// Default implementation provides standard 3-binding layout:
-    /// - Binding 0: input texture (texture_2d<f32>)
-    /// - Binding 1: output texture (texture_storage_2d<rgba8unorm, write>)
-    /// - Binding 2: uniform params buffer
-    /// Override this method if your filter needs a custom layout
+    /// create the bind group layout for this filter
+    /// default implementation provides standard 3-binding layout:
+    /// - binding 0: input texture (texture_2d<f32>)
+    /// - binding 1: output texture (texture_storage_2d<rgba8unorm, write>)
+    /// - binding 2: uniform params buffer
+    /// override this method if your filter needs a custom layout
     fn create_bind_group_layout(&self, device: &wgpu::Device) -> wgpu::BindGroupLayout {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("standard-filter-bgl"),
             entries: &[
-                // Binding 0: input texture
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -167,7 +165,6 @@ pub trait GpuFilterImpl {
                     },
                     count: None,
                 },
-                // Binding 1: output texture
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -178,7 +175,6 @@ pub trait GpuFilterImpl {
                     },
                     count: None,
                 },
-                // Binding 2: uniform params
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -193,13 +189,13 @@ pub trait GpuFilterImpl {
         })
     }
 
-    /// Get the shader label for debugging (default: filter type name)
+    /// get the shader label for debugging (default: filter type name)
     fn shader_label(&self) -> &'static str {
         "gpu-filter-shader"
     }
 }
 
-/// Apply a GPU compute filter to an image using the standard pattern
+/// apply a GPU compute filter to an image using the standard pattern
 pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) -> ColorImage {
     let device = GPU.device();
     let queue = GPU.queue();
@@ -212,7 +208,7 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
         depth_or_array_layers: 1,
     };
 
-    // --- Acquire textures from pool (reuses previous allocations) ---------
+    // acquire textures from pool (reuses previous allocations)
     let input_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let output_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
 
@@ -234,7 +230,6 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
         "filter-output",
     );
 
-    // Upload input pixels
     queue.write_texture(
         wgpu::ImageCopyTexture {
             texture: &input_tex,
@@ -254,7 +249,7 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
     let input_view = input_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-    // --- Create params buffer --------------------------------------------
+    // create params buffer
     let params = filter.params();
     let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("filter-params"),
@@ -262,15 +257,14 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
 
-    // --- Get or create cached pipeline -----------------------------------
+    // get or create cached pipeline
     let cache_key = filter.shader_label().to_string();
 
-    // Check cache and create pipeline if needed - scope to release lock quickly
+    // check cache and create pipeline if needed - scope to release lock quickly
     {
         let mut cache = GPU.pipeline_cache.lock().unwrap();
 
         if !cache.contains_key(&cache_key) {
-            // Pipeline not cached - create it
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(filter.shader_label()),
                 source: wgpu::ShaderSource::Wgsl(filter.shader_source().into()),
@@ -302,9 +296,9 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
                 },
             );
         }
-    } // Cache lock released here
+    }
 
-    // Re-acquire cache to get references (this will be very fast)
+    // re-acquire cache to get references (this will be very fast)
     let cache = GPU.pipeline_cache.lock().unwrap();
     let cached = cache.get(&cache_key).unwrap();
 
@@ -328,10 +322,10 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
     });
 
     let pipeline = &cached.pipeline;
-    // Note: cache lock is held through GPU dispatch, but this is okay as
+    // note: cache lock is held through GPU dispatch, but this is okay as
     // wgpu objects are just handles and the actual GPU work is async
 
-    // --- Dispatch compute ------------------------------------------------
+    // dispatch compute
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("filter-encoder"),
     });
@@ -348,8 +342,13 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
         pass.dispatch_workgroups(gx, gy, 1);
     }
 
-    // Copy output texture to a buffer we can map on CPU
-    let output_bytes = (w * h * 4) as u64;
+    // calculate aligned bytes_per_row for buffer copy (wgpu requires 256-byte alignment)
+    let bytes_per_pixel = 4u32;
+    let unaligned_bytes_per_row = bytes_per_pixel * w;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let aligned_bytes_per_row = (unaligned_bytes_per_row + align - 1) / align * align;
+
+    let output_bytes = (aligned_bytes_per_row * h) as u64;
     let output_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("filter-output-buffer"),
         size: output_bytes,
@@ -368,7 +367,7 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
             buffer: &output_buf,
             layout: wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * w),
+                bytes_per_row: Some(aligned_bytes_per_row),
                 rows_per_image: Some(h),
             },
         },
@@ -377,22 +376,23 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
 
     queue.submit(Some(encoder.finish()));
 
-    // Map buffer and read pixels back
     let slice = output_buf.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
         sender.send(res).ok();
     });
 
-    // Non-blocking poll - don't wait for GPU
+    // non-blocking poll - don't wait for GPU
     device.poll(wgpu::Maintain::Poll);
 
-    // Generate cache key based on filter, size, and params
+    // generate cache key based on filter, size, params, and input image
     use std::hash::{Hash, Hasher};
     use std::collections::hash_map::DefaultHasher;
 
     let mut hasher = DefaultHasher::new();
     bytemuck::bytes_of(&filter.params()).hash(&mut hasher);
+    // hash the input image data to ensure different source images produce different cache keys
+    rgba.as_raw().hash(&mut hasher);
     let cache_key = format!(
         "{}-{}x{}-{}",
         filter.shader_label(),
@@ -401,42 +401,57 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
         hasher.finish()
     );
 
-    // Try to get result without blocking
+    // try to get result without blocking
     match receiver.try_recv() {
         Ok(Ok(())) => {
-            // GPU finished! Read and cache the result
-            let data = slice.get_mapped_range().to_vec();
-            let _ = slice;
+            // gpu finished - read and cache the result
+            let data = slice.get_mapped_range();
+
+            // remove padding if present
+            let pixels = if aligned_bytes_per_row == unaligned_bytes_per_row {
+                // no padding, can copy directly
+                data.to_vec()
+            } else {
+                // has padding, need to remove it row by row
+                let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+                for row in 0..h {
+                    let start = (row * aligned_bytes_per_row) as usize;
+                    let end = start + unaligned_bytes_per_row as usize;
+                    pixels.extend_from_slice(&data[start..end]);
+                }
+                pixels
+            };
+
+            drop(data);
             output_buf.unmap();
 
-            let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
+            let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
 
-            // Cache this result for future frames
+            // cache this result for future frames
             GPU.result_cache
                 .lock()
                 .unwrap()
                 .insert(cache_key, image.clone());
 
-            // Release textures
             GPU.texture_pool.release(input_tex, w, h, input_usage);
             GPU.texture_pool.release(output_tex, w, h, output_usage);
 
             image
         }
         Ok(Err(e)) => {
-            // GPU error - panic with details
+            // gpu error - panic with details
             panic!("GPU mapping error: {:?}", e);
         }
         Err(_) => {
-            // GPU still working - return cached result from previous frame
+            // gpu still working - return cached result from previous frame
             let cache = GPU.result_cache.lock().unwrap();
 
             if let Some(cached_image) = cache.get(&cache_key) {
-                // Return previous frame's result (1-frame latency)
+                // return previous frame's result (1-frame latency)
                 cached_image.clone()
             } else {
-                // First frame - must wait (only happens once per unique filter+params combo)
-                drop(cache); // Release lock before blocking
+                // first frame - must wait (only happens once per unique filter+params combo)
+                drop(cache);
 
                 device.poll(wgpu::Maintain::Wait);
                 receiver
@@ -444,19 +459,34 @@ pub fn apply_compute_filter<F: GpuFilterImpl>(filter: &F, src: &DynamicImage) ->
                     .expect("GPU mapping failed")
                     .expect("map error");
 
-                let data = slice.get_mapped_range().to_vec();
-                let _ = slice;
+                let data = slice.get_mapped_range();
+
+                // remove padding if present
+                let pixels = if aligned_bytes_per_row == unaligned_bytes_per_row {
+                    // no padding, can copy directly
+                    data.to_vec()
+                } else {
+                    // has padding, need to remove it row by row
+                    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+                    for row in 0..h {
+                        let start = (row * aligned_bytes_per_row) as usize;
+                        let end = start + unaligned_bytes_per_row as usize;
+                        pixels.extend_from_slice(&data[start..end]);
+                    }
+                    pixels
+                };
+
+                drop(data);
                 output_buf.unmap();
 
-                let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
+                let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
 
-                // Cache for next time
+                // cache for next time
                 GPU.result_cache
                     .lock()
                     .unwrap()
                     .insert(cache_key, image.clone());
 
-                // Release textures
                 GPU.texture_pool.release(input_tex, w, h, input_usage);
                 GPU.texture_pool.release(output_tex, w, h, output_usage);
 

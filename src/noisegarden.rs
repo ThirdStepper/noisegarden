@@ -4,29 +4,44 @@ use eframe::{ self, egui };
 use egui::{ ColorImage, TextureHandle };
 use image::{ DynamicImage, RgbaImage };
 
-use crate::filters::{ GpuFilter, posterize_gpu::Posterize };
+use crate::filters::{
+    Filter,
+    posterize_gpu::Posterize,
+    ordered_dither_gpu::OrderedDither,
+    error_diffusion_cpu::ErrorDiffusion,
+};
 
-// Filter registry for creating new layers
+// filter registry for creating new layers
 #[derive(Debug, Clone, Copy)]
 pub enum FilterKind {
     Posterize,
-    // Future filters: Brightness, Contrast, Blur, etc.
+    OrderedDither,
+    ErrorDiffusion,
+    // future filters: brightness, contrast, blur, etc.
 }
 
 impl FilterKind {
     pub fn name(&self) -> &'static str {
         match self {
             FilterKind::Posterize => "Posterize",
+            FilterKind::OrderedDither => "Ordered Dither",
+            FilterKind::ErrorDiffusion => "Error Diffusion",
         }
     }
 
-    pub fn create(&self) -> Box<dyn GpuFilter> {
+    pub fn create(&self) -> Box<dyn Filter> {
         match self {
             FilterKind::Posterize => Box::new(Posterize::default()),
+            FilterKind::OrderedDither => Box::new(OrderedDither::default()),
+            FilterKind::ErrorDiffusion => Box::new(ErrorDiffusion::default()),
         }
     }
 
-    pub const ALL: &'static [FilterKind] = &[FilterKind::Posterize];
+    pub const ALL: &'static [FilterKind] = &[
+        FilterKind::Posterize,
+        FilterKind::OrderedDither,
+        FilterKind::ErrorDiffusion,
+    ];
 }
 
 pub struct NoiseGarden {
@@ -34,10 +49,8 @@ pub struct NoiseGarden {
     displayed: Option<ColorImage>,
     texture: Option<TextureHandle>,
 
-    // list our filters
     layers: Vec<Layer>,
 
-    // UI state
     show_layers_window: bool,
     selected_layer: Option<usize>,
 }
@@ -55,14 +68,13 @@ impl Default for NoiseGarden {
     }
 }
 
-// Layer wrapper to add enable/disable functionality
 pub struct Layer {
     enabled: bool,
-    filter: Box<dyn GpuFilter>,
+    filter: Box<dyn Filter>,
 }
 
 impl Layer {
-    pub fn new(filter: Box<dyn GpuFilter>) -> Self {
+    pub fn new(filter: Box<dyn Filter>) -> Self {
         Self {
             enabled: true,
             filter,
@@ -109,12 +121,10 @@ impl NoiseGarden {
                 self.original = Some(img);
                 self.displayed = Some(color_image.clone());
 
-                // gpu texture upload
                 self.texture = Some(
                     ctx.load_texture("filtered_image", color_image, egui::TextureOptions::LINEAR)
                 );
 
-                // reflect active filter
                 self.recompute_filtered_image(ctx);
             }
             Err(err) => {
@@ -124,12 +134,10 @@ impl NoiseGarden {
     }
 
     fn recompute_filtered_image(&mut self, ctx: &egui::Context) {
-        // if we dont have an image return
         let Some(ref img) = self.original else {
             return;
         };
 
-        // if no layers, just show the original image
         let mut color_image = dynamic_to_color_image(img);
 
         // chain apply only enabled layers in order
@@ -143,7 +151,7 @@ impl NoiseGarden {
             for (idx, layer) in enabled_layers.iter().enumerate() {
                 let ci = layer.apply(&working_dyn);
 
-                // if theres another layer after this, convert back to DynamicImage to feed the next layer filter
+                // if there's another layer after this, convert back to DynamicImage
                 if idx + 1 < enabled_layers.len() {
                     working_dyn = color_image_to_dynamic(&ci);
                 }
@@ -176,7 +184,6 @@ fn dynamic_to_color_image(img: &DynamicImage) -> ColorImage {
 fn color_image_to_dynamic(ci: &ColorImage) -> DynamicImage {
     let w = ci.size[0] as u32;
     let h = ci.size[1] as u32;
-    // convert egui::Color32
     let mut bytes = Vec::with_capacity((w * h * 4) as usize);
 
     for c in &ci.pixels {
@@ -208,7 +215,6 @@ impl eframe::App for NoiseGarden {
                     }
                 }
 
-                // Layers window toggle
                 ui.separator();
                 if ui.button("Layers").clicked() {
                     self.show_layers_window = !self.show_layers_window;
@@ -216,20 +222,18 @@ impl eframe::App for NoiseGarden {
             });
         });
 
-        // Floating Layers window
         if self.show_layers_window {
             egui::Window
                 ::new("Layers")
                 .resizable(true)
-                .scroll(false) // We'll add scroll area inside
+                .scroll(false)
                 .collapsible(false)
                 .default_size([320.0, 480.0])
+                .min_height(200.0)
                 .show(ctx, |ui| {
                     let mut needs_recompute = false;
 
-                    // Header toolbar
                     ui.horizontal(|ui| {
-                        // Add Layer button with menu
                         ui.menu_button("+ Add Layer", |ui| {
                             for filter_kind in FilterKind::ALL {
                                 if ui.button(filter_kind.name()).clicked() {
@@ -242,7 +246,6 @@ impl eframe::App for NoiseGarden {
 
                         ui.separator();
 
-                        // Action buttons (operate on selected layer)
                         if
                             ui
                                 .button("Duplicate")
@@ -251,9 +254,7 @@ impl eframe::App for NoiseGarden {
                         {
                             if let Some(idx) = self.selected_layer {
                                 if idx < self.layers.len() {
-                                    // Create a new layer with the same filter type
                                     let filter_name = self.layers[idx].name();
-                                    // For now, just create a default filter of the same type
                                     for filter_kind in FilterKind::ALL {
                                         if filter_kind.name() == filter_name {
                                             self.layers.insert(
@@ -273,7 +274,6 @@ impl eframe::App for NoiseGarden {
                             if let Some(idx) = self.selected_layer {
                                 if idx < self.layers.len() {
                                     self.layers.remove(idx);
-                                    // Re-clamp selection
                                     if self.layers.is_empty() {
                                         self.selected_layer = None;
                                     } else if idx >= self.layers.len() {
@@ -307,128 +307,134 @@ impl eframe::App for NoiseGarden {
 
                     ui.separator();
 
-                    // Layer list in scrollable area
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if self.layers.is_empty() {
-                            ui.centered_and_justified(|ui| {
-                                if self.original.is_none() {
-                                    ui.label("Load an image to preview layers");
-                                } else {
-                                    ui.label("Add a layer to get started");
-                                }
-                            });
-                        } else {
-                            for i in 0..self.layers.len() {
-                                let is_selected = self.selected_layer == Some(i);
-                                let is_enabled = self.layers[i].is_enabled();
+                    let scroll_height = ui.available_height();
+                    egui::ScrollArea
+                        ::vertical()
+                        .max_height(scroll_height)
+                        .show(ui, |ui| {
+                            let mut layer_to_delete: Option<usize> = None;
 
-                                // Layer panel with selection highlight
-                                let panel_frame = if is_selected {
-                                    egui::Frame
-                                        ::new()
-                                        .fill(ui.style().visuals.selection.bg_fill)
-                                        .inner_margin(4.0)
-                                } else {
-                                    egui::Frame::new().inner_margin(4.0)
-                                };
-
-                                panel_frame.show(ui, |ui| {
-                                    // Layer header row
-                                    ui.horizontal(|ui| {
-                                        // Eye icon for enable/disable
-                                        let eye_icon = if is_enabled { "[•]" } else { "[ ]" };
-                                        if
-                                            ui
-                                                .button(eye_icon)
-                                                .on_hover_text("Toggle layer visibility")
-                                                .clicked()
-                                        {
-                                            self.layers[i].toggle_enabled();
-                                            needs_recompute = true;
-                                        }
-
-                                        // Layer name (clickable for selection)
-                                        let layer_name = format!(
-                                            "Layer {} - {}",
-                                            i + 1,
-                                            self.layers[i].name()
-                                        );
-                                        if ui.selectable_label(is_selected, &layer_name).clicked() {
-                                            self.selected_layer = Some(i);
-                                        }
-
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                // Inline delete button
-                                                if
-                                                    ui
-                                                        .small_button("X")
-                                                        .on_hover_text("Delete layer")
-                                                        .clicked()
-                                                {
-                                                    self.layers.remove(i);
-                                                    if self.layers.is_empty() {
-                                                        self.selected_layer = None;
-                                                    } else if let Some(sel) = self.selected_layer {
-                                                        if sel >= self.layers.len() {
-                                                            self.selected_layer = Some(
-                                                                self.layers.len() - 1
-                                                            );
-                                                        }
-                                                    }
-                                                    needs_recompute = true;
-                                                }
-
-                                                // Inline reorder buttons
-                                                if
-                                                    ui
-                                                        .small_button("v")
-                                                        .on_hover_text("Move down")
-                                                        .clicked() &&
-                                                    i + 1 < self.layers.len()
-                                                {
-                                                    self.layers.swap(i, i + 1);
-                                                    if self.selected_layer == Some(i) {
-                                                        self.selected_layer = Some(i + 1);
-                                                    }
-                                                    needs_recompute = true;
-                                                }
-
-                                                if
-                                                    ui
-                                                        .small_button("^")
-                                                        .on_hover_text("Move up")
-                                                        .clicked() &&
-                                                    i > 0
-                                                {
-                                                    self.layers.swap(i, i - 1);
-                                                    if self.selected_layer == Some(i) {
-                                                        self.selected_layer = Some(i - 1);
-                                                    }
-                                                    needs_recompute = true;
-                                                }
-                                            }
-                                        );
-                                    });
-
-                                    // Layer parameters (with dimming for disabled layers)
-                                    if is_enabled {
-                                        let changed = self.layers[i].ui(ui);
-                                        needs_recompute |= changed;
+                            if self.layers.is_empty() {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(20.0);
+                                    if self.original.is_none() {
+                                        ui.label("Load an image to preview layers");
                                     } else {
-                                        ui.add_enabled_ui(false, |ui| {
-                                            ui.label("(Layer disabled)");
-                                        });
+                                        ui.label("Add a layer to get started");
                                     }
                                 });
+                            } else {
+                                for i in 0..self.layers.len() {
+                                    let is_selected = self.selected_layer == Some(i);
+                                    let is_enabled = self.layers[i].is_enabled();
 
-                                ui.separator();
+                                    let panel_frame = if is_selected {
+                                        egui::Frame
+                                            ::new()
+                                            .fill(ui.style().visuals.selection.bg_fill)
+                                            .inner_margin(4.0)
+                                    } else {
+                                        egui::Frame::new().inner_margin(4.0)
+                                    };
+
+                                    panel_frame.show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let eye_icon = if is_enabled { "[•]" } else { "[ ]" };
+                                            if
+                                                ui
+                                                    .button(eye_icon)
+                                                    .on_hover_text("Toggle layer visibility")
+                                                    .clicked()
+                                            {
+                                                self.layers[i].toggle_enabled();
+                                                needs_recompute = true;
+                                            }
+
+                                            let layer_name = format!(
+                                                "Layer {} - {}",
+                                                i + 1,
+                                                self.layers[i].name()
+                                            );
+                                            if
+                                                ui
+                                                    .selectable_label(is_selected, &layer_name)
+                                                    .clicked()
+                                            {
+                                                self.selected_layer = Some(i);
+                                            }
+
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if
+                                                        ui
+                                                            .small_button("X")
+                                                            .on_hover_text("Delete layer")
+                                                            .clicked()
+                                                    {
+                                                        layer_to_delete = Some(i);
+                                                    }
+
+                                                    if
+                                                        ui
+                                                            .small_button("v")
+                                                            .on_hover_text("Move down")
+                                                            .clicked() &&
+                                                        i + 1 < self.layers.len()
+                                                    {
+                                                        self.layers.swap(i, i + 1);
+                                                        if self.selected_layer == Some(i) {
+                                                            self.selected_layer = Some(i + 1);
+                                                        }
+                                                        needs_recompute = true;
+                                                    }
+
+                                                    if
+                                                        ui
+                                                            .small_button("^")
+                                                            .on_hover_text("Move up")
+                                                            .clicked() &&
+                                                        i > 0
+                                                    {
+                                                        self.layers.swap(i, i - 1);
+                                                        if self.selected_layer == Some(i) {
+                                                            self.selected_layer = Some(i - 1);
+                                                        }
+                                                        needs_recompute = true;
+                                                    }
+                                                }
+                                            );
+                                        });
+
+                                        if is_enabled {
+                                            let changed = self.layers[i].ui(ui);
+                                            needs_recompute |= changed;
+                                        } else {
+                                            ui.add_enabled_ui(false, |ui| {
+                                                ui.label("(Layer disabled)");
+                                            });
+                                        }
+                                    });
+
+                                    ui.separator();
+                                }
                             }
-                        }
-                    });
 
-                    // Footer - show layer count
+                            if let Some(idx) = layer_to_delete {
+                                if idx < self.layers.len() {
+                                    self.layers.remove(idx);
+                                    if self.layers.is_empty() {
+                                        self.selected_layer = None;
+                                    } else if let Some(sel) = self.selected_layer {
+                                        if sel >= self.layers.len() {
+                                            self.selected_layer = Some(self.layers.len() - 1);
+                                        }
+                                    }
+                                    needs_recompute = true;
+                                }
+                            }
+                        });
+
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(format!("Total layers: {}", self.layers.len()));
@@ -439,7 +445,6 @@ impl eframe::App for NoiseGarden {
                         ui.label(format!("Enabled: {}", enabled_count));
                     });
 
-                    // Trigger recompute if needed
                     if needs_recompute {
                         self.recompute_filtered_image(ctx);
                     }
